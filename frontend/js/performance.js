@@ -1,12 +1,12 @@
 import { api, $, esc, fmtBytes, fmtMs, renderShell, toast } from "./ui.js";
-renderShell("performance", "Performance Measurement");
+const user = await renderShell("performance", "Performance Measurement");
 
 const STAGES = [["segment_ms", "Segmentation", "#c4b5fd"], ["encrypt_ms", "Encryption", "#8b5cf6"], ["upload_ms", "Upload", "#6d28d9"],
   ["download_ms", "Download", "#38bdf8"], ["decrypt_ms", "Decryption", "#a855f7"], ["reconstruct_ms", "Reconstruction", "#f59e0b"]];
 let recs = [], segSizes = {};
 
 async function load() {
-  try { const [p, f] = await Promise.all([api.performance(), api.files()]); recs = p.records; f.files.forEach((x) => (segSizes[x.file_id] = x.segment_size)); } catch (e) { toast(e.message, "bad"); return; }
+  try { const [p, f] = await Promise.all([api.performance(), api.files()]); recs = p.records; f.files.forEach((x) => (segSizes[x.file_id] = x.segment_size)); } catch (e) { if (e.status !== 401) toast(e.message, "bad"); return; }
   $("#rows").innerHTML = recs.length ? recs.map((r, i) => `<tr style="cursor:pointer" data-i="${i}"><td><span class="pill ${r.kind === "upload" ? "busy" : "ok"}">${r.kind}</span></td><td class="text-break">${esc(r.file_name)}</td><td>${fmtBytes(r.file_size)}</td><td>${r.segments}</td><td>${segSizes[r.file_id] ? fmtBytes(segSizes[r.file_id]) : "-"}</td>
     ${STAGES.map(([k]) => `<td>${r.metrics[k] != null ? fmtMs(r.metrics[k]) : "-"}</td>`).join("")}<td><b>${fmtMs(r.metrics.total_ms)}</b></td></tr>`).join("")
     : '<tr><td colspan="12"><div class="empty"><i class="bi bi-hourglass"></i>No measurements yet. Upload or download a file first.</div></td></tr>';
@@ -42,4 +42,4 @@ $("#probe").onclick = async () => {
     `<tr><td>${r.i}</td><td>${r.status}</td><td>${esc(r.x || "not available")}</td><td>${esc(r.age ?? "-")}</td><td>${esc(r.pop || "-")}</td><td>${fmtMs(r.ttfb)}</td><td>${fmtMs(r.total)}</td><td>${fmtBytes(r.bytes)}</td></tr>`).join("")}</tbody></table></div>`;
   b.disabled = false;
 };
-load();
+if (user) load();

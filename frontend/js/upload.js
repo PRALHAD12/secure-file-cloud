@@ -1,11 +1,15 @@
-import { api, $, esc, fmtBytes, fmtMs, renderShell, saveBlob, segPill, toast } from "./ui.js";
+import { api, $, esc, fmtBytes, fmtMs, redirectToLogin, renderShell, saveBlob, segPill, toast } from "./ui.js";
 import { uploadFile } from "./transfer.js";
-renderShell("upload", "Secure File Upload");
+const user = await renderShell("upload", "Secure File Upload");
 
 const MB = 1024 * 1024;
 let limits = null, queue = [], busy = false, unsavedKeys = 0;
-api.health().then((h) => { limits = h; $("#limit").textContent = `Multiple files allowed · max ${fmtBytes(h.max_file_size)} per file`; }).catch(() => toast("Backend is offline. Start it with: python -m backend.app", "bad", 9000));
+if (user) {
+  api.health().then((h) => { limits = h; $("#limit").textContent = `Multiple files allowed · max ${fmtBytes(h.max_file_size)} per file`; }).catch(() => toast("Backend is offline. Start it with: python -m backend.app", "bad", 9000));
+  initUploadHandlers();
+}
 
+function initUploadHandlers() {
 function check(f) {
   if (f.size === 0) return "Empty file";
   if (f.name.length > 255) return "Name too long";
@@ -69,6 +73,7 @@ $("#startBtn").onclick = async () => {
       saveKey();                                  // also save automatically so the key is not forgotten
       toast(`${q.file.name} uploaded in ${m.segment_count} encrypted segment(s). Key file downloaded.`, "ok");
     } catch (e) {
+      if (e.status === 401) { redirectToLogin(); return; }
       q.err = "Upload failed"; g("phase").className = "pill bad"; g("phase").innerHTML = '<span class="dot"></span>Failed';
       g("result").innerHTML = `<div class="alert alert-danger small mb-0"><i class="bi bi-x-octagon-fill"></i> ${esc(e.message)} Incomplete segments were removed from the cloud.</div>`; toast(`${q.file.name}: ${e.message}`, "bad", 9000);
     }
@@ -76,3 +81,4 @@ $("#startBtn").onclick = async () => {
   }
   busy = false; renderQueue();
 };
+}

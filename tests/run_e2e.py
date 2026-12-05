@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
 data = tempfile.mkdtemp()
-env = dict(os.environ, STORAGE_BACKEND="local", DATA_DIR=data, PORT=str(port), HOST="127.0.0.1", PRESIGN_EXPIRY_SECONDS="600")
+env = dict(os.environ, STORAGE_BACKEND="local", DATABASE_URL="", DATABASE_URL_UNPOOLED="", DATA_DIR=data, PORT=str(port), HOST="127.0.0.1", PRESIGN_EXPIRY_SECONDS="600")
 server = subprocess.Popen([sys.executable, "-m", "backend.app"], cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 try:
     for _ in range(50):

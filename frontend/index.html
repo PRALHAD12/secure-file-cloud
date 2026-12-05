@@ -20,6 +20,7 @@
   <div class="collapse navbar-collapse" id="nv"><ul class="navbar-nav ms-auto align-items-lg-center gap-lg-1">
     <li class="nav-item"><a class="nav-link" href="#concepts">Concepts</a></li><li class="nav-item"><a class="nav-link" href="#features">Features</a></li>
     <li class="nav-item"><a class="nav-link" href="#how">How it works</a></li><li class="nav-item"><a class="nav-link" href="about.html">About</a></li>
+    <li class="nav-item" id="nav-auth"><a class="nav-link" href="login.html">Sign in</a></li>
     <li class="nav-item ms-lg-2"><a class="btn btn-primary btn-sm px-3" href="dashboard.html">Open app</a></li></ul></div></div></nav>
 
   <header class="hero">
@@ -216,6 +217,13 @@
     <div class="container d-flex flex-wrap justify-content-between gap-2"><span>Cloud Computing Mini Project · Third
         Year Engineering, AI &amp; Data Science</span><span>AES-256-GCM · Amazon S3 · Amazon CloudFront</span></div>
   </footer>
+  <script type="module">
+    import { api, $, esc } from "./js/ui.js";
+    api.me().then(({ user }) => {
+      const el = $("#nav-auth");
+      if (el) el.innerHTML = `<a class="nav-link" href="dashboard.html"><i class="bi bi-person-circle"></i> ${esc(user.name)}</a>`;
+    }).catch(() => {});
+  </script>
 </body>
 
 </html>

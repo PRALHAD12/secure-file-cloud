@@ -1,11 +1,11 @@
 import { api, $, esc, fmtBytes, fmtDate, fmtMs, renderShell, saveBlob, segPill, toast } from "./ui.js";
 import { downloadFile } from "./transfer.js";
 import { DecryptError } from "./crypto.js";
-renderShell("download", "Secure Cloud Download");
+const user = await renderShell("download", "Secure Cloud Download");
 
 let files = [], selected = null, busy = false;
 async function loadFiles() {
-  try { files = (await api.files()).files; } catch (e) { toast(e.message, "bad"); return; }
+  try { files = (await api.files()).files; } catch (e) { if (e.status !== 401) toast(e.message, "bad"); return; }
   $("#files").innerHTML = files.length ? files.map((f) => `<tr><td class="text-break">${esc(f.file_name)}</td><td>${fmtBytes(f.file_size)}</td><td>${f.segment_count}</td><td>${fmtDate(f.created_at)}</td>
     <td class="text-end text-nowrap"><button class="btn btn-sm btn-primary" data-sel="${f.file_id}"><i class="bi bi-unlock"></i> Select</button> <button class="btn btn-sm btn-outline-danger" data-del="${f.file_id}" aria-label="Delete"><i class="bi bi-trash"></i></button></td></tr>`).join("")
     : '<tr><td colspan="5"><div class="empty"><i class="bi bi-folder2-open"></i>No files uploaded yet.</div></td></tr>';
@@ -14,7 +14,7 @@ $("#files").onclick = async (e) => {
   const s = e.target.closest("[data-sel]"), d = e.target.closest("[data-del]");
   if (s && !busy) { selected = files.find((f) => f.file_id === s.dataset.sel); $("#dl").hidden = false; $("#sel").textContent = `${selected.file_name} (${fmtBytes(selected.file_size)}, ${selected.segment_count} segments)`; $("#out").innerHTML = ""; $("#segBox").hidden = true; $("#pg").hidden = true; $("#txt").textContent = ""; $("#dl").scrollIntoView({ behavior: "smooth" }); }
   if (d && !busy && confirm("Delete this file and all its encrypted segments from the cloud? This cannot be undone.")) {
-    try { await api.deleteFile(d.dataset.del); toast("File deleted from cloud storage.", "ok"); if (selected && selected.file_id === d.dataset.del) { selected = null; $("#dl").hidden = true; } loadFiles(); } catch (err) { toast(err.message, "bad"); }
+    try { await api.deleteFile(d.dataset.del); toast("File deleted from cloud storage.", "ok"); if (selected && selected.file_id === d.dataset.del) { selected = null; $("#dl").hidden = true; } if (user) loadFiles(); } catch (err) { toast(err.message, "bad"); }
   }
 };
 $("#reload").onclick = loadFiles;
@@ -43,4 +43,4 @@ $("#go").onclick = async () => {
   }
   busy = false; $("#go").disabled = false;
 };
-loadFiles();
+if (user) loadFiles();

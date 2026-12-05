@@ -5,9 +5,10 @@ import sys
 from flask import Flask, Response, abort, jsonify, request, send_from_directory
 from werkzeug.exceptions import HTTPException
 
-from . import activity
 from .api import OCTET, OVERHEAD, bp
+from .auth import auth_bp
 from .config import MB, Settings
+from .db import Database
 from .storage import StorageError, make_storage
 
 log = logging.getLogger("sfs")
@@ -17,9 +18,13 @@ def create_app(settings=None):
     cfg = settings or Settings()
     app = Flask(__name__, static_folder=str(cfg.frontend_dir), static_url_path="")
     app.config["SFS"] = cfg
+    app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
     app.config["MAX_CONTENT_LENGTH"] = cfg.max_segment_size + MB
-    activity.init(cfg.data_dir / "activity.db")
+    database = Database(cfg.database_url, cfg.data_dir / "activity.db", database_url_unpooled=cfg.database_url_unpooled)
+    database.init()
+    app.extensions["db"] = database
     app.extensions["storage"] = make_storage(cfg)
+    app.register_blueprint(auth_bp)
     app.register_blueprint(bp)
 
     @app.route("/")
@@ -51,13 +56,16 @@ def create_app(settings=None):
         origin = request.headers.get("Origin")
         if origin and ("*" in cfg.allowed_origins or origin in cfg.allowed_origins):
             resp.headers["Access-Control-Allow-Origin"] = origin
-            resp.headers["Access-Control-Allow-Methods"] = "GET,POST,PUT,DELETE,OPTIONS"
-            resp.headers["Access-Control-Allow-Headers"] = "Content-Type"
+            resp.headers["Access-Control-Allow-Credentials"] = "true"
+            resp.headers["Access-Control-Allow-Methods"] = "GET,POST,PUT,PATCH,DELETE,OPTIONS"
+            resp.headers["Access-Control-Allow-Headers"] = "Content-Type,Authorization"
             resp.headers["Vary"] = "Origin"
         resp.headers["X-Content-Type-Options"] = "nosniff"
         resp.headers["Referrer-Policy"] = "no-referrer"
         if request.path.startswith("/api/"):
             resp.headers["Cache-Control"] = "no-store"
+        elif request.method == "GET":
+            resp.headers["Cache-Control"] = "no-cache"
         return resp
 
     @app.errorhandler(Exception)
@@ -88,7 +96,7 @@ def main():
         print("  NOTE: local mode is for development only. Files are NOT going to AWS.\n")
     try:
         from waitress import serve
-        serve(app, host=host, port=port, max_request_body_size=cfg.max_segment_size + 2 * MB)
+        serve(app, host=host, port=port, threads=16, max_request_body_size=cfg.max_segment_size + 2 * MB)
     except ImportError:
         app.run(host=host, port=port)
 

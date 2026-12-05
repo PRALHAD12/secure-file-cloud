@@ -1,5 +1,4 @@
 import { api, $, esc, fmtBytes, fmtDate, renderShell, statusPill, toast } from "./ui.js";
-renderShell("dashboard", "Dashboard");
 
 const card = (icon, cls, v, l) => `<div class="col-sm-6 col-xl-4"><div class="panel stat"><div class="ico ${cls}"><i class="bi ${icon}"></i></div><div><div class="v">${v}</div><div class="l">${l}</div></div></div></div>`;
 const row = (cells) => `<tr>${cells.map((c) => `<td>${c}</td>`).join("")}</tr>`;
@@ -14,12 +13,22 @@ async function load() {
     $("#activity").innerHTML = a.activity.length ? a.activity.map((x) => row([fmtDate(x.ts), esc(x.kind), esc(x.file_name || "-"), fmtBytes(x.file_size), statusPill(x.status)])).join("")
       : empty(5, "bi-inbox", "No activity yet. Upload your first file.");
     $("#files").innerHTML = f.files.length ? f.files.map((x) => row([esc(x.file_name), fmtBytes(x.file_size), x.segment_count, fmtBytes(x.total_encrypted_size), fmtDate(x.created_at)])).join("")
-      : empty(5, "bi-folder2-open", "No files stored yet.");
+      : empty(5, "bi-folder2-open", 'No files stored in this account yet. <div class="mt-2"><a class="btn btn-sm btn-primary" href="upload.html"><i class="bi bi-cloud-arrow-up"></i> Upload your first file</a></div>');
     const kv = (k, v) => `<div class="d-flex justify-content-between py-2 border-bottom"><span class="text-secondary">${k}</span><span class="text-end">${v}</span></div>`;
+    const quota = s.storage_quota_bytes || 1;
+    const pct = Math.min(100, Math.round((s.storage_bytes / quota) * 100));
     $("#cloud").innerHTML = `<h2>Cloud connection</h2><div class="mb-3"><span class="pill ${!h.cloud_ok ? "bad" : h.storage_mode === "s3" ? "ok" : "warn"}"><span class="dot"></span>${!h.cloud_ok ? "Not connected" : h.storage_mode === "s3" ? "Connected to AWS S3" : "Local development mode"}</span></div>
-      <p class="small text-secondary">${esc(h.detail)}</p>${kv("Storage", h.storage_mode === "s3" ? "Amazon S3" : "Local folder (not AWS)")}${kv("Bucket", esc(h.bucket || "-"))}${kv("Region", esc(h.region))}
+      <p class="small text-secondary">${esc(h.detail)}</p>
+      <div class="mb-3"><div class="d-flex justify-content-between small mb-1"><span class="text-secondary">Account quota</span><span class="fw-semibold">${fmtBytes(s.storage_bytes)} / ${fmtBytes(quota)}</span></div><div class="progress"><div class="progress-bar" style="width:${pct}%"></div></div></div>
+      ${kv("Storage", h.storage_mode === "s3" ? "Amazon S3" : "Local folder (not AWS)")}${kv("Database", h.db_mode === "postgres" ? "Neon PostgreSQL" : "Local SQLite")}${kv("Bucket", esc(h.bucket || "-"))}${kv("Region", esc(h.region))}
       ${kv("CloudFront", esc(h.cloudfront_domain || "not configured"))}${kv("Segment size", fmtBytes(h.segment_size))}${kv("Signed URL lifetime", h.presign_expiry + " s")}${kv("Max file size", fmtBytes(h.max_file_size))}
       ${kv("Original data", fmtBytes(s.original_bytes))}`;
-  } catch (e) { toast(e.message, "bad"); }
+  } catch (e) { if (e.status !== 401) toast(e.message, "bad"); }
 }
-$("#refresh").onclick = load; load(); setInterval(load, 20000);
+
+const user = await renderShell("dashboard", "Dashboard");
+if (user) {
+  $("#refresh").onclick = load;
+  load();
+  setInterval(load, 20000);
+}

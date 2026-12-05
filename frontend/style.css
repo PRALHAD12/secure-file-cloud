@@ -751,3 +751,50 @@ body.sidebar-collapsed .content {
 .arch .box.dark b {
   color: #c4b5fd;
 }
+
+/* ---- Sidebar User Card & Auth Pages ---- */
+.user-card {
+  background: #ffffff;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: .85rem;
+  margin-bottom: .75rem;
+  box-shadow: var(--shadow-xs);
+}
+.user-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 9999px;
+  background: linear-gradient(135deg, var(--purple-500), var(--purple-700));
+  color: #ffffff;
+  font-weight: 700;
+  font-size: .9rem;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.side-foot {
+  margin-top: 0;
+}
+
+.auth-wrap {
+  min-height: 100vh;
+  background: radial-gradient(900px 460px at 50% 0%, #f4effc 0%, #faf9fe 55%, #ffffff 100%);
+  display: flex;
+  flex-direction: column;
+}
+.auth-card {
+  width: 100%;
+  max-width: 430px;
+  background: #ffffff;
+  border: 1px solid var(--border-subtle);
+  border-radius: 18px;
+  padding: 2rem;
+  box-shadow: var(--shadow-lg);
+}
+.auth-card h1 {
+  font-size: 1.45rem;
+  font-weight: 700;
+  color: var(--text-main);
+  letter-spacing: -0.02em;
+}

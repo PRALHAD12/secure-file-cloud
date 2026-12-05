@@ -9,9 +9,18 @@ import { createApi } from "../frontend/js/api.js";
 import { uploadFile, downloadFile } from "../frontend/js/transfer.js";
 import { parseKeyInput, DecryptError } from "../frontend/js/crypto.js";
 
-const URL_ = process.env.SFS_URL, STORE = join(process.env.SFS_DATA_DIR, "local_storage", "uploads");
+const URL_ = process.env.SFS_URL;
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const api = createApi(URL_);
+let cookie = "";
+const api = createApi(URL_, {
+  getHeaders: () => (cookie ? { Cookie: cookie } : {}),
+  onResponse: (res) => {
+    const sc = res.headers.get("set-cookie");
+    if (sc && sc.includes("sfc_session=")) cookie = sc.split(";")[0];
+  },
+});
+const { user } = await api.register({ name: "E2E Tester", email: "e2e@example.com", password: "StrongPassword123!" });
+const STORE = join(process.env.SFS_DATA_DIR, "local_storage", "users", user.id, "uploads");
 const sha = (u8) => createHash("sha256").update(u8).digest("hex");
 const MB = 1024 * 1024, results = [];
 const MARKER = "TOP-SECRET-PLAINTEXT-MARKER-0123456789";

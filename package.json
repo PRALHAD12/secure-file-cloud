@@ -1,0 +1,9 @@
+{
+  "scripts": {
+    "build": "python3 -m compileall -q app.py backend scripts && node --check frontend/config.js && node --check frontend/js/api.js && node --check frontend/js/crypto.js && node --check frontend/js/transfer.js && node --check frontend/js/ui.js && node --check frontend/js/dashboard.js && node --check frontend/js/upload.js && node --check frontend/js/download.js && node --check frontend/js/performance.js"
+  },
+  "dependencies": {
+    "@neon/config": "^1.14.14",
+    "@neon/env": "^2.1.17"
+  }
+}

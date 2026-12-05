@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 
 os.environ["STORAGE_BACKEND"] = "local"
+os.environ["DATABASE_URL"] = ""
+os.environ["DATABASE_URL_UNPOOLED"] = ""
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from backend.app import create_app  # noqa: E402
 from backend.config import Settings  # noqa: E402
@@ -16,29 +18,109 @@ from backend.config import Settings  # noqa: E402
 class BackendTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        cfg = Settings(data_dir=Path(self.tmp))
+        cfg = Settings(data_dir=Path(self.tmp), database_url="", database_url_unpooled="")
         cfg.segment_size = 1024 * 1024
+        self.cfg = cfg
         self.app = create_app(cfg)
         self.c = self.app.test_client()
+        self.user = self.register_user(self.c, "Alice", "alice@example.com", "StrongPass123!")
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def init(self, size=2500, seg=65536, name="a.txt"):
-        r = self.c.post("/api/upload/init", json={"filename": name, "size": size, "segment_size": seg})
-        return r
+    def register_user(self, client, name, email, password):
+        r = client.post("/api/auth/register", json={"name": name, "email": email, "password": password})
+        self.assertEqual(r.status_code, 201, r.get_json())
+        return r.get_json()["user"]
 
-    def put(self, url, data):
+    def init(self, size=2500, seg=65536, name="a.txt", client=None):
+        client = client or self.c
+        return client.post("/api/upload/init", json={"filename": name, "size": size, "segment_size": seg})
+
+    def put(self, url, data, client=None):
+        client = client or self.c
         path = url.split("http://localhost", 1)[-1]
-        return self.c.put(path, data=data)
+        return client.put(path, data=data)
 
-    def full_upload(self, size=200000, seg=65536):
-        j = self.init(size, seg).get_json()
+    def full_upload(self, size=200000, seg=65536, client=None):
+        client = client or self.c
+        j = self.init(size, seg, client=client).get_json()
         for u in j["uploads"]:
             plain = min(seg, size - u["index"] * seg)
-            self.assertEqual(self.put(u["url"], os.urandom(plain + 28)).status_code, 200)
-        return j, self.c.post("/api/upload/complete", json={"file_id": j["file_id"], "filename": "a.txt", "size": size,
-                                                            "segment_size": seg, "metrics": {"upload_ms": 12.5, "evil": 1}})
+            self.assertEqual(self.put(u["url"], os.urandom(plain + 28), client=client).status_code, 200)
+        return j, client.post("/api/upload/complete", json={"file_id": j["file_id"], "filename": "a.txt", "size": size,
+                                                             "segment_size": seg, "metrics": {"upload_ms": 12.5, "evil": 1}})
+
+    def test_unauthenticated_requests_are_rejected(self):
+        anon = self.app.test_client()
+        for method, path in [
+            ("GET", "/api/auth/me"),
+            ("GET", "/api/files"),
+            ("GET", "/api/stats"),
+            ("GET", "/api/activity"),
+            ("GET", "/api/performance"),
+            ("POST", "/api/upload/init"),
+            ("POST", "/api/upload/complete"),
+        ]:
+            res = anon.open(path, method=method, json={})
+            self.assertEqual(res.status_code, 401, f"{method} {path} returned {res.status_code}")
+
+    def test_register_login_logout_and_session_revocation(self):
+        c2 = self.app.test_client()
+        self.assertEqual(c2.post("/api/auth/register", json={"name": "A", "email": "bad", "password": "123"}).status_code, 400)
+        self.assertEqual(c2.post("/api/auth/register", json={"name": "Alice", "email": "ALICE@example.com", "password": "StrongPass123!"}).status_code, 409)
+        self.assertEqual(c2.post("/api/auth/login", json={"email": "alice@example.com", "password": "wrong"}).status_code, 401)
+
+        r = c2.post("/api/auth/login", json={"email": "alice@example.com", "password": "StrongPass123!"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(c2.get("/api/auth/me").status_code, 200)
+
+        self.assertEqual(c2.post("/api/auth/logout").status_code, 200)
+        self.assertEqual(c2.get("/api/auth/me").status_code, 401)
+
+    def test_cross_user_isolation_and_idor(self):
+        j, r = self.full_upload()
+        self.assertEqual(r.status_code, 201)
+        fid = j["file_id"]
+
+        bob_client = self.app.test_client()
+        self.register_user(bob_client, "Bob", "bob@example.com", "BobSecret123!")
+
+        self.assertEqual(bob_client.get("/api/files").get_json()["files"], [])
+        self.assertEqual(bob_client.get("/api/stats").get_json()["total_files"], 0)
+        self.assertEqual(bob_client.get(f"/api/files/{fid}").status_code, 404)
+        self.assertEqual(bob_client.delete(f"/api/files/{fid}").status_code, 404)
+        self.assertEqual(bob_client.post(f"/api/files/{fid}/download-result", json={"status": "success"}).status_code, 404)
+
+        # Bob cannot hijack Alice's pending upload
+        pend = self.init(size=1000, seg=65536).get_json()
+        hijack = bob_client.post("/api/upload/complete", json={"file_id": pend["file_id"], "filename": "a.txt", "size": 1000, "segment_size": 65536})
+        self.assertEqual(hijack.status_code, 404)
+        self.assertEqual(len(self.c.get("/api/files").get_json()["files"]), 1)
+
+    def test_storage_quota_enforcement(self):
+        db = self.app.extensions["db"]
+        db.update_user(self.user["id"], storage_quota_bytes=250000)
+        _, r1 = self.full_upload(size=200000, seg=65536)
+        self.assertEqual(r1.status_code, 201)
+        r2 = self.init(size=100000, seg=65536)
+        self.assertEqual(r2.status_code, 413)
+
+    def test_admin_rbac_and_account_disable(self):
+        bob_client = self.app.test_client()
+        bob = self.register_user(bob_client, "Bob", "bob@example.com", "BobSecret123!")
+        self.assertEqual(self.c.get("/api/admin/users").status_code, 403)
+
+        db = self.app.extensions["db"]
+        db.update_user(self.user["id"], role="admin")
+        users_res = self.c.get("/api/admin/users")
+        self.assertEqual(users_res.status_code, 200)
+        self.assertEqual(len(users_res.get_json()["users"]), 2)
+
+        patch_res = self.c.patch(f"/api/admin/users/{bob['id']}", json={"is_active": False})
+        self.assertEqual(patch_res.status_code, 200)
+        self.assertEqual(bob_client.get("/api/auth/me").status_code, 401)
+        self.assertEqual(bob_client.post("/api/auth/login", json={"email": "bob@example.com", "password": "BobSecret123!"}).status_code, 403)
 
     def test_init_validation(self):
         self.assertEqual(self.c.post("/api/upload/init", json={"filename": "a", "size": 0}).status_code, 400)
@@ -85,10 +167,10 @@ class BackendTests(unittest.TestCase):
     def test_complete_rejects_wrong_size_and_cleans_up(self):
         j = self.init(size=100000, seg=65536).get_json()
         self.put(j["uploads"][0]["url"], os.urandom(65536 + 28))
-        self.put(j["uploads"][1]["url"], os.urandom(10))                      # wrong size
+        self.put(j["uploads"][1]["url"], os.urandom(10))
         r = self.c.post("/api/upload/complete", json={"file_id": j["file_id"], "filename": "a", "size": 100000, "segment_size": 65536})
         self.assertEqual(r.status_code, 422)
-        self.assertEqual(self.app.extensions["storage"].list(f"uploads/{j['file_id']}/"), [])
+        self.assertEqual(self.app.extensions["storage"].list(f"users/{self.user['id']}/uploads/{j['file_id']}/"), [])
         self.assertEqual(self.c.get("/api/stats").get_json()["uploads_failed"], 1)
 
     def test_complete_rejects_missing_segment_and_duplicates(self):
@@ -116,6 +198,7 @@ class BackendTests(unittest.TestCase):
         ok = self.c.get("/api/health", headers={"Origin": "http://localhost:5000"})
         bad = self.c.get("/api/health", headers={"Origin": "http://evil.example"})
         self.assertEqual(ok.headers.get("Access-Control-Allow-Origin"), "http://localhost:5000")
+        self.assertEqual(ok.headers.get("Access-Control-Allow-Credentials"), "true")
         self.assertIsNone(bad.headers.get("Access-Control-Allow-Origin"))
 
     def test_api_never_returns_key_material_fields(self):

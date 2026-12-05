@@ -9,3 +9,4 @@ backend/data/
 .unittest_cache/
 node_modules/
 .DS_Store
+.neon
