@@ -1,9 +1,11 @@
 """Database abstraction supporting Neon PostgreSQL (production) and SQLite (offline dev/tests)."""
 import json
 import os
+import queue
 import sqlite3
 import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -186,46 +188,112 @@ class Database:
         self.database_url_unpooled = (database_url_unpooled or "").strip()
         self.is_pg = bool(self.database_url or self.database_url_unpooled)
         self.sqlite_path = Path(sqlite_path) if sqlite_path else None
-        self._local = threading.local()
+        self._pg_pool = queue.LifoQueue(maxsize=10) if (self.is_pg and not os.getenv("VERCEL")) else None
 
     def _pg_connect(self, dsn):
         import psycopg
         from psycopg.rows import dict_row
 
-        return psycopg.connect(dsn, row_factory=dict_row, prepare_threshold=None)
+        return psycopg.connect(dsn, row_factory=dict_row, prepare_threshold=None, autocommit=True)
+
+    def _pg_acquire(self, dsn):
+        while self._pg_pool is not None:
+            try:
+                c = self._pg_pool.get_nowait()
+            except queue.Empty:
+                break
+            if not c.closed and not c.broken:
+                return c
+            try:
+                c.close()
+            except Exception:
+                pass
+        return self._pg_connect(dsn)
+
+    def _pg_release(self, c):
+        if c is None:
+            return
+        if self._pg_pool is not None and not c.closed and not c.broken:
+            try:
+                self._pg_pool.put_nowait(c)
+                return
+            except queue.Full:
+                pass
+        try:
+            c.close()
+        except Exception:
+            pass
+
+    def release_request_conn(self):
+        """Return any request-scoped Postgres connection to the pool on Flask teardown."""
+        if not self.is_pg:
+            return
+        from flask import g, has_request_context
+
+        if has_request_context():
+            c = g.pop("_pg_conn", None)
+            if c is not None:
+                self._pg_release(c)
+
+    def warm_pool(self, count=2):
+        """Pre-open pooled Neon connections in parallel so early requests avoid cold TLS/SCRAM setup."""
+        if not self.is_pg or self._pg_pool is None or count <= 0:
+            return
+        dsn = self.database_url or self.database_url_unpooled
+
+        def _open_one():
+            try:
+                self._pg_release(self._pg_connect(dsn))
+            except Exception:
+                pass
+
+        with ThreadPoolExecutor(max_workers=count) as ex:
+            list(ex.map(lambda _: _open_one(), range(count)))
 
     @contextmanager
-    def conn(self, direct=False):
+    def conn(self, direct=False, transactional=False):
         if self.is_pg:
             import psycopg
+            from flask import g, has_request_context
 
             dsn = (self.database_url_unpooled or self.database_url) if direct else (self.database_url or self.database_url_unpooled)
-            reuse = (not direct) and (not os.getenv("VERCEL"))
-            c = getattr(self._local, "pg", None) if reuse else None
-            if c is None or c.closed or c.broken:
-                c = self._pg_connect(dsn)
-                if reuse:
-                    self._local.pg = c
+            use_pool = (not direct) and (self._pg_pool is not None)
+            in_req = use_pool and has_request_context()
+            c = getattr(g, "_pg_conn", None) if in_req else None
+            if c is not None and (c.closed or c.broken):
+                try:
+                    c.close()
+                except Exception:
+                    pass
+                c = None
+                g._pg_conn = None
+            if c is None:
+                c = self._pg_acquire(dsn) if use_pool else self._pg_connect(dsn)
+                if in_req:
+                    g._pg_conn = c
             try:
-                yield c
-                c.commit()
+                if transactional:
+                    with c.transaction():
+                        yield c
+                else:
+                    yield c
             except (psycopg.OperationalError, psycopg.InterfaceError):
                 try:
                     c.close()
                 except Exception:
                     pass
-                if reuse:
-                    self._local.pg = None
-                raise
-            except Exception:
-                try:
-                    c.rollback()
-                except Exception:
-                    pass
+                if in_req and getattr(g, "_pg_conn", None) is c:
+                    g._pg_conn = None
                 raise
             finally:
-                if not reuse:
-                    c.close()
+                if not in_req:
+                    if use_pool:
+                        self._pg_release(c)
+                    else:
+                        try:
+                            c.close()
+                        except Exception:
+                            pass
         else:
             self.sqlite_path.parent.mkdir(parents=True, exist_ok=True)
             c = sqlite3.connect(self.sqlite_path)
@@ -255,7 +323,7 @@ class Database:
     def init(self):
         """Create tables and indexes idempotently (uses direct unpooled URL on Neon)."""
         if self.is_pg:
-            with self.conn(direct=True) as c:
+            with self.conn(direct=True, transactional=True) as c:
                 for stmt in (s.strip() for s in PG_SCHEMA.split(";") if s.strip()):
                     c.execute(stmt)
             return
@@ -272,7 +340,7 @@ class Database:
         uid = str(uuid.uuid4())
         now = _iso(_now())
         norm_email = email.strip().lower()
-        with self.conn() as c:
+        with self.conn(transactional=True) as c:
             self._exec(
                 c,
                 "INSERT INTO users(id,name,email,password_hash,role,storage_quota_bytes,is_active,created_at) VALUES(?,?,?,?,?,?,?,?)",
@@ -321,7 +389,7 @@ class Database:
         if not updates:
             return self.get_user_by_id(user_id)
         params.append(str(user_id))
-        with self.conn() as c:
+        with self.conn(transactional=True) as c:
             self._exec(c, f"UPDATE users SET {', '.join(updates)} WHERE id = ?", tuple(params))
             return self._one(c, "SELECT id,name,email,role,storage_quota_bytes,is_active,last_login_at,created_at FROM users WHERE id = ?", (str(user_id),))
 
@@ -338,8 +406,21 @@ class Database:
             )
         return sid
 
-    def get_active_session_user(self, token_hash):
+    def get_active_session_user(self, token_hash, include_usage=False):
         now = _iso(_now())
+        if include_usage:
+            with self.conn() as c:
+                row = self._one(
+                    c,
+                    """SELECT u.id, u.name, u.email, u.role, u.storage_quota_bytes, u.is_active, u.last_login_at, u.created_at,
+                              (SELECT COALESCE(SUM(total_encrypted_size), 0) FROM files WHERE user_id = u.id) AS storage_used_bytes,
+                              (SELECT COALESCE(SUM(file_size + segment_count * ?), 0) FROM pending_uploads WHERE user_id = u.id AND expires_at > ?) AS storage_pending_bytes
+                       FROM user_sessions s
+                       JOIN users u ON u.id = s.user_id
+                       WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ?""",
+                    (OVERHEAD, now, token_hash, now),
+                )
+                return row
         with self.conn() as c:
             return self._one(
                 c,
@@ -349,6 +430,55 @@ class Database:
                    WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ?""",
                 (token_hash, now),
             )
+
+    def complete_login(self, user_id, token_hash, ttl_seconds, user_agent="", ip_address=""):
+        """Update last_login_at, log login activity, create session, and return (used, pending) in one DB round-trip."""
+        sid = str(uuid.uuid4())
+        now = _now()
+        now_iso = _iso(now)
+        exp_iso = _iso(now + timedelta(seconds=ttl_seconds))
+        ua = (user_agent or "")[:255]
+        ip = (ip_address or "")[:64]
+        uid = str(user_id)
+        if self.is_pg:
+            q = """
+                WITH u AS (
+                    UPDATE users SET last_login_at = %s WHERE id = %s
+                ),
+                a AS (
+                    INSERT INTO activity(user_id,ts,kind,status,file_id,file_name,file_size,segments,metrics,detail)
+                    VALUES(%s,%s,'login','success',NULL,'',0,0,'{}'::jsonb,'')
+                ),
+                s AS (
+                    INSERT INTO user_sessions(id,user_id,token_hash,user_agent,ip_address,expires_at,created_at)
+                    VALUES(%s,%s,%s,%s,%s,%s,%s)
+                )
+                SELECT
+                    (SELECT COALESCE(SUM(total_encrypted_size), 0) FROM files WHERE user_id = %s) AS used,
+                    (SELECT COALESCE(SUM(file_size + segment_count * %s), 0) FROM pending_uploads WHERE user_id = %s AND expires_at > %s) AS pending
+            """
+            with self.conn() as c:
+                row = c.execute(q, (now_iso, uid, uid, now_iso, sid, uid, token_hash, ua, ip, exp_iso, now_iso, uid, OVERHEAD, uid, now_iso)).fetchone()
+                return int(row["used"]), int(row["pending"])
+        with self.conn() as c:
+            self._exec(c, "UPDATE users SET last_login_at = ? WHERE id = ?", (now_iso, uid))
+            self._exec(
+                c,
+                "INSERT INTO activity(user_id,ts,kind,status,file_id,file_name,file_size,segments,metrics,detail) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (uid, now_iso, "login", "success", None, "", 0, 0, "{}", ""),
+            )
+            self._exec(
+                c,
+                "INSERT INTO user_sessions(id,user_id,token_hash,user_agent,ip_address,expires_at,created_at) VALUES(?,?,?,?,?,?,?)",
+                (sid, uid, token_hash, ua, ip, exp_iso, now_iso),
+            )
+            row = self._one(
+                c,
+                """SELECT (SELECT COALESCE(SUM(total_encrypted_size), 0) FROM files WHERE user_id = ?) AS used,
+                          (SELECT COALESCE(SUM(file_size + segment_count * ?), 0) FROM pending_uploads WHERE user_id = ? AND expires_at > ?) AS pending""",
+                (uid, OVERHEAD, uid, now_iso),
+            )
+            return int(row["used"]), int(row["pending"])
 
     def revoke_session(self, token_hash):
         with self.conn() as c:
@@ -361,30 +491,36 @@ class Database:
     # ---- Files & Quotas ----
     def get_user_storage_usage(self, user_id):
         now = _iso(_now())
+        uid = str(user_id)
         with self.conn() as c:
-            row_f = self._one(c, "SELECT COALESCE(SUM(total_encrypted_size), 0) AS used FROM files WHERE user_id = ?", (str(user_id),))
-            row_p = self._one(
+            row = self._one(
                 c,
-                "SELECT COALESCE(SUM(file_size + segment_count * ?), 0) AS pending FROM pending_uploads WHERE user_id = ? AND expires_at > ?",
-                (OVERHEAD, str(user_id), now),
+                """SELECT (SELECT COALESCE(SUM(total_encrypted_size), 0) FROM files WHERE user_id = ?) AS used,
+                          (SELECT COALESCE(SUM(file_size + segment_count * ?), 0) FROM pending_uploads WHERE user_id = ? AND expires_at > ?) AS pending""",
+                (uid, OVERHEAD, uid, now),
             )
-            return int(row_f["used"]), int(row_p["pending"])
+            return int(row["used"]), int(row["pending"])
 
     def reserve_upload(self, user_id, file_id, file_name, file_size, segment_size, segment_count, ttl_seconds, quota_bytes):
         now = _now()
         exp = now + timedelta(seconds=ttl_seconds)
         incoming = file_size + segment_count * OVERHEAD
-        with self.conn() as c:
-            self._exec(c, "DELETE FROM pending_uploads WHERE user_id = ? AND expires_at <= ?", (str(user_id), _iso(now)))
-            row_f = self._one(c, "SELECT COALESCE(SUM(total_encrypted_size), 0) AS used FROM files WHERE user_id = ?", (str(user_id),))
-            row_p = self._one(c, "SELECT COALESCE(SUM(file_size + segment_count * ?), 0) AS pending FROM pending_uploads WHERE user_id = ?", (OVERHEAD, str(user_id)))
-            used = int(row_f["used"]) + int(row_p["pending"])
+        uid = str(user_id)
+        with self.conn(transactional=True) as c:
+            self._exec(c, "DELETE FROM pending_uploads WHERE user_id = ? AND expires_at <= ?", (uid, _iso(now)))
+            row = self._one(
+                c,
+                """SELECT (SELECT COALESCE(SUM(total_encrypted_size), 0) FROM files WHERE user_id = ?) AS used,
+                          (SELECT COALESCE(SUM(file_size + segment_count * ?), 0) FROM pending_uploads WHERE user_id = ?) AS pending""",
+                (uid, OVERHEAD, uid),
+            )
+            used = int(row["used"]) + int(row["pending"])
             if used + incoming > quota_bytes:
                 return False, used
             self._exec(
                 c,
                 "INSERT INTO pending_uploads(file_id,user_id,file_name,file_size,segment_size,segment_count,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?)",
-                (file_id, str(user_id), file_name, file_size, segment_size, segment_count, _iso(now), _iso(exp)),
+                (file_id, uid, file_name, file_size, segment_size, segment_count, _iso(now), _iso(exp)),
             )
             return True, used
 
@@ -402,7 +538,7 @@ class Database:
             return cur.rowcount > 0
 
     def complete_upload(self, user_id, file_id, file_name, file_size, file_type, segment_size, segment_count, total_encrypted_size, storage_prefix, created_at):
-        with self.conn() as c:
+        with self.conn(transactional=True) as c:
             self._exec(
                 c,
                 """INSERT INTO files(file_id,user_id,file_name,file_size,file_type,segment_size,segment_count,total_encrypted_size,storage_prefix,created_at)
@@ -429,7 +565,7 @@ class Database:
             )
 
     def delete_user_file(self, file_id, user_id):
-        with self.conn() as c:
+        with self.conn(transactional=True) as c:
             f = self._one(
                 c,
                 "SELECT file_id,user_id,file_name,file_size,file_type,segment_size,segment_count,total_encrypted_size,storage_prefix,created_at FROM files WHERE file_id = ? AND user_id = ?",
@@ -482,6 +618,70 @@ class Database:
         for r in rows:
             out[f"{r['kind']}s_{'ok' if r['status'] == 'success' else 'failed'}"] = int(r["n"])
         return out
+
+    def get_user_stats_summary(self, user_id):
+        """Fetch file stats and activity counts in one single SQL round-trip."""
+        uid = str(user_id)
+        with self.conn() as c:
+            row = self._one(
+                c,
+                """SELECT
+                       (SELECT COUNT(*) FROM files WHERE user_id = ?) AS total_files,
+                       (SELECT COALESCE(SUM(segment_count), 0) FROM files WHERE user_id = ?) AS total_segments,
+                       (SELECT COALESCE(SUM(total_encrypted_size), 0) FROM files WHERE user_id = ?) AS storage_bytes,
+                       (SELECT COALESCE(SUM(file_size), 0) FROM files WHERE user_id = ?) AS original_bytes,
+                       (SELECT COUNT(*) FROM activity WHERE user_id = ? AND kind = 'upload' AND status = 'success') AS uploads_ok,
+                       (SELECT COUNT(*) FROM activity WHERE user_id = ? AND kind = 'upload' AND status = 'failed') AS uploads_failed,
+                       (SELECT COUNT(*) FROM activity WHERE user_id = ? AND kind = 'download' AND status = 'success') AS downloads_ok,
+                       (SELECT COUNT(*) FROM activity WHERE user_id = ? AND kind = 'download' AND status = 'failed') AS downloads_failed""",
+                (uid, uid, uid, uid, uid, uid, uid, uid),
+            )
+            return {k: int(row[k]) for k in (
+                "total_files", "total_segments", "storage_bytes", "original_bytes",
+                "uploads_ok", "uploads_failed", "downloads_ok", "downloads_failed",
+            )}
+
+    def get_dashboard_data(self, user_id, activity_limit=8):
+        """Fetch stats, recent activity, and files together (1 SQL round-trip on Postgres)."""
+        uid = str(user_id)
+        if self.is_pg:
+            q = """
+                SELECT
+                    (SELECT COUNT(*) FROM files WHERE user_id = %s) AS total_files,
+                    (SELECT COALESCE(SUM(segment_count), 0) FROM files WHERE user_id = %s) AS total_segments,
+                    (SELECT COALESCE(SUM(total_encrypted_size), 0) FROM files WHERE user_id = %s) AS storage_bytes,
+                    (SELECT COALESCE(SUM(file_size), 0) FROM files WHERE user_id = %s) AS original_bytes,
+                    (SELECT COUNT(*) FROM activity WHERE user_id = %s AND kind = 'upload' AND status = 'success') AS uploads_ok,
+                    (SELECT COUNT(*) FROM activity WHERE user_id = %s AND kind = 'upload' AND status = 'failed') AS uploads_failed,
+                    (SELECT COUNT(*) FROM activity WHERE user_id = %s AND kind = 'download' AND status = 'success') AS downloads_ok,
+                    (SELECT COUNT(*) FROM activity WHERE user_id = %s AND kind = 'download' AND status = 'failed') AS downloads_failed,
+                    COALESCE((
+                        SELECT json_agg(row_to_json(a_sub)) FROM (
+                            SELECT id, user_id, ts, kind, status, file_id, file_name, file_size, segments, metrics, detail
+                            FROM activity WHERE user_id = %s ORDER BY id DESC LIMIT %s
+                        ) a_sub
+                    ), '[]'::json) AS activity_rows,
+                    COALESCE((
+                        SELECT json_agg(row_to_json(f_sub)) FROM (
+                            SELECT file_id, file_name, file_size, file_type, segment_size, segment_count, total_encrypted_size, created_at
+                            FROM files WHERE user_id = %s ORDER BY created_at DESC
+                        ) f_sub
+                    ), '[]'::json) AS file_rows
+            """
+            with self.conn() as c:
+                row = c.execute(q, (uid, uid, uid, uid, uid, uid, uid, uid, uid, activity_limit, uid)).fetchone()
+                stats = {k: int(row[k]) for k in (
+                    "total_files", "total_segments", "storage_bytes", "original_bytes",
+                    "uploads_ok", "uploads_failed", "downloads_ok", "downloads_failed",
+                )}
+                act_rows = [_norm_row(r) for r in (row["activity_rows"] or [])]
+                file_rows = [_norm_row(r) for r in (row["file_rows"] or [])]
+                return stats, act_rows, file_rows
+
+        stats = self.get_user_stats_summary(uid)
+        act_rows = self.recent_activity(uid, activity_limit)
+        file_rows = self.list_user_files(uid)
+        return stats, act_rows, file_rows
 
     def performance_records(self, user_id, limit=30):
         if self.is_pg:

@@ -94,10 +94,23 @@ export async function renderShell(active, title) {
   }
 }
 
-export async function refreshCloudPill() {
+let _healthCache = null;
+
+export function getHealth({ maxAgeMs = 10000 } = {}) {
+  const now = Date.now();
+  if (_healthCache && (now - _healthCache.ts) < maxAgeMs) return _healthCache.promise;
+  const promise = api.health().catch((err) => {
+    if (_healthCache && _healthCache.promise === promise) _healthCache = null;
+    throw err;
+  });
+  _healthCache = { ts: now, promise };
+  return promise;
+}
+
+export async function refreshCloudPill(opts) {
   const p = $("#cloud-pill"); if (!p) return null;
   try {
-    const h = await api.health();
+    const h = await getHealth(opts);
     p.className = "ms-auto pill " + (!h.cloud_ok ? "bad" : h.storage_mode === "s3" ? "ok" : "warn");
     p.innerHTML = `<span class="dot"></span>${!h.cloud_ok ? "Cloud unreachable" : h.storage_mode === "s3" ? "AWS S3 connected" : "Local dev storage"}`;
     p.title = h.detail; return h;

@@ -24,6 +24,10 @@ def create_app(settings=None):
     database.init()
     app.extensions["db"] = database
     app.extensions["storage"] = make_storage(cfg)
+
+    @app.teardown_appcontext
+    def _release_db(_exc=None):
+        database.release_request_conn()
     app.register_blueprint(auth_bp)
     app.register_blueprint(bp)
 
@@ -91,6 +95,7 @@ def main():
     import os
     host, port = os.getenv("HOST", "127.0.0.1"), int(os.getenv("PORT", "5000"))
     mode = app.extensions["storage"].mode
+    app.extensions["db"].warm_pool(2)
     print(f"\n  Secure File Cloud  |  storage: {mode.upper()}  |  http://{host}:{port}\n")
     if mode == "local":
         print("  NOTE: local mode is for development only. Files are NOT going to AWS.\n")

@@ -46,16 +46,12 @@ def safe_user(u, used=None, pending=None):
     return out
 
 
-def _issue_session(resp, user):
+def _make_session_token(user):
+    return _serializer().dumps({"uid": user["id"], "jti": secrets.token_hex(16)})
+
+
+def _set_session_cookie(resp, token):
     c = _cfg()
-    token = _serializer().dumps({"uid": user["id"], "jti": secrets.token_hex(16)})
-    _db().create_session(
-        user["id"],
-        _hash_token(token),
-        c.session_ttl,
-        user_agent=request.headers.get("User-Agent", ""),
-        ip_address=request.remote_addr or "",
-    )
     resp.set_cookie(
         COOKIE_NAME,
         token,
@@ -68,6 +64,19 @@ def _issue_session(resp, user):
     return resp
 
 
+def _issue_session(resp, user):
+    c = _cfg()
+    token = _make_session_token(user)
+    _db().create_session(
+        user["id"],
+        _hash_token(token),
+        c.session_ttl,
+        user_agent=request.headers.get("User-Agent", ""),
+        ip_address=request.remote_addr or "",
+    )
+    return _set_session_cookie(resp, token)
+
+
 def _extract_token():
     tok = request.cookies.get(COOKIE_NAME)
     if tok:
@@ -78,7 +87,7 @@ def _extract_token():
     return None
 
 
-def get_current_user():
+def get_current_user(include_usage=False):
     token = _extract_token()
     if not token:
         return None
@@ -86,7 +95,7 @@ def get_current_user():
         data = _serializer().loads(token, max_age=_cfg().session_ttl)
     except (BadSignature, SignatureExpired):
         return None
-    user = _db().get_active_session_user(_hash_token(token))
+    user = _db().get_active_session_user(_hash_token(token), include_usage=include_usage)
     if not user or not user["is_active"] or user["id"] != data.get("uid"):
         return None
     return user
@@ -154,11 +163,16 @@ def login():
     if not user["is_active"]:
         return jsonify(error="This account has been disabled"), 403
 
-    _db().touch_last_login(user["id"])
-    _db().log_activity(user["id"], "login", "success")
-    used, pending = _db().get_user_storage_usage(user["id"])
+    token = _make_session_token(user)
+    used, pending = _db().complete_login(
+        user["id"],
+        _hash_token(token),
+        _cfg().session_ttl,
+        user_agent=request.headers.get("User-Agent", ""),
+        ip_address=request.remote_addr or "",
+    )
     resp = jsonify(user=safe_user(user, used=used, pending=pending))
-    return _issue_session(resp, user)
+    return _set_session_cookie(resp, token)
 
 
 @auth_bp.post("/api/auth/logout")
@@ -172,10 +186,11 @@ def logout():
 
 
 @auth_bp.get("/api/auth/me")
-@login_required
 def me():
-    used, pending = _db().get_user_storage_usage(g.current_user["id"])
-    return jsonify(user=safe_user(g.current_user, used=used, pending=pending))
+    user = get_current_user(include_usage=True)
+    if not user:
+        return jsonify(error="Authentication required"), 401
+    return jsonify(user=safe_user(user, used=user["storage_used_bytes"], pending=user["storage_pending_bytes"]))
 
 
 @auth_bp.get("/api/admin/users")

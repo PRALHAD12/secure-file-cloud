@@ -1,7 +1,7 @@
 import { api, $, esc, fmtBytes, fmtDate, fmtMs, renderShell, saveBlob, segPill, toast } from "./ui.js";
 import { downloadFile } from "./transfer.js";
 import { DecryptError } from "./crypto.js";
-const user = await renderShell("download", "Secure Cloud Download");
+const shellPromise = renderShell("download", "Secure Cloud Download");
 
 let files = [], selected = null, busy = false;
 async function loadFiles() {
@@ -14,7 +14,7 @@ $("#files").onclick = async (e) => {
   const s = e.target.closest("[data-sel]"), d = e.target.closest("[data-del]");
   if (s && !busy) { selected = files.find((f) => f.file_id === s.dataset.sel); $("#dl").hidden = false; $("#sel").textContent = `${selected.file_name} (${fmtBytes(selected.file_size)}, ${selected.segment_count} segments)`; $("#out").innerHTML = ""; $("#segBox").hidden = true; $("#pg").hidden = true; $("#txt").textContent = ""; $("#dl").scrollIntoView({ behavior: "smooth" }); }
   if (d && !busy && confirm("Delete this file and all its encrypted segments from the cloud? This cannot be undone.")) {
-    try { await api.deleteFile(d.dataset.del); toast("File deleted from cloud storage.", "ok"); if (selected && selected.file_id === d.dataset.del) { selected = null; $("#dl").hidden = true; } if (user) loadFiles(); } catch (err) { toast(err.message, "bad"); }
+    try { await api.deleteFile(d.dataset.del); toast("File deleted from cloud storage.", "ok"); if (selected && selected.file_id === d.dataset.del) { selected = null; $("#dl").hidden = true; } loadFiles(); } catch (err) { toast(err.message, "bad"); }
   }
 };
 $("#reload").onclick = loadFiles;
@@ -43,4 +43,6 @@ $("#go").onclick = async () => {
   }
   busy = false; $("#go").disabled = false;
 };
-if (user) loadFiles();
+const initialLoad = loadFiles();
+const user = await shellPromise;
+await initialLoad;

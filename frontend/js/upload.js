@@ -1,13 +1,19 @@
-import { api, $, esc, fmtBytes, fmtMs, redirectToLogin, renderShell, saveBlob, segPill, toast } from "./ui.js";
+import { api, $, esc, fmtBytes, fmtMs, getHealth, redirectToLogin, renderShell, saveBlob, segPill, toast } from "./ui.js";
 import { uploadFile } from "./transfer.js";
-const user = await renderShell("upload", "Secure File Upload");
-
 const MB = 1024 * 1024;
 let limits = null, queue = [], busy = false, unsavedKeys = 0;
+const shellPromise = renderShell("upload", "Secure File Upload");
+const healthPromise = getHealth().then((h) => {
+  limits = h;
+  $("#limit").textContent = `Multiple files allowed · max ${fmtBytes(h.max_file_size)} per file`;
+  return h;
+}).catch(() => toast("Backend is offline. Start it with: python -m backend.app", "bad", 9000));
+
+const user = await shellPromise;
 if (user) {
-  api.health().then((h) => { limits = h; $("#limit").textContent = `Multiple files allowed · max ${fmtBytes(h.max_file_size)} per file`; }).catch(() => toast("Backend is offline. Start it with: python -m backend.app", "bad", 9000));
   initUploadHandlers();
 }
+await healthPromise;
 
 function initUploadHandlers() {
 function check(f) {

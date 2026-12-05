@@ -1,5 +1,5 @@
 import { api, $, esc, fmtBytes, fmtMs, renderShell, toast } from "./ui.js";
-const user = await renderShell("performance", "Performance Measurement");
+const shellPromise = renderShell("performance", "Performance Measurement");
 
 const STAGES = [["segment_ms", "Segmentation", "#c4b5fd"], ["encrypt_ms", "Encryption", "#8b5cf6"], ["upload_ms", "Upload", "#6d28d9"],
   ["download_ms", "Download", "#38bdf8"], ["decrypt_ms", "Decryption", "#a855f7"], ["reconstruct_ms", "Reconstruction", "#f59e0b"]];
@@ -42,4 +42,6 @@ $("#probe").onclick = async () => {
     `<tr><td>${r.i}</td><td>${r.status}</td><td>${esc(r.x || "not available")}</td><td>${esc(r.age ?? "-")}</td><td>${esc(r.pop || "-")}</td><td>${fmtMs(r.ttfb)}</td><td>${fmtMs(r.total)}</td><td>${fmtBytes(r.bytes)}</td></tr>`).join("")}</tbody></table></div>`;
   b.disabled = false;
 };
-if (user) load();
+const initialLoad = load();
+const user = await shellPromise;
+await initialLoad;

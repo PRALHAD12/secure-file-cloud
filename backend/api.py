@@ -242,8 +242,21 @@ def delete_file(fid):
 @login_required
 def stats():
     uid = g.current_user["id"]
-    return jsonify(**db().get_user_file_stats(uid), **activity.counts(db(), uid),
+    return jsonify(**db().get_user_stats_summary(uid),
                    storage_quota_bytes=int(g.current_user["storage_quota_bytes"]))
+
+
+@bp.get("/api/dashboard")
+@login_required
+def dashboard():
+    uid = g.current_user["id"]
+    limit = max(1, min(request.args.get("limit", 8, type=int), 100))
+    st, act, files = db().get_dashboard_data(uid, activity_limit=limit)
+    return jsonify(
+        stats={**st, "storage_quota_bytes": int(g.current_user["storage_quota_bytes"])},
+        activity=act,
+        files=[summary(f) for f in files],
+    )
 
 
 @bp.get("/api/activity")

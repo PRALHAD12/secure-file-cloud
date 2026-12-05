@@ -31,6 +31,7 @@ export function createApi(base = "", opts = {}) {
     logout: () => req("POST", "/api/auth/logout"),
     me: () => req("GET", "/api/auth/me"),
     stats: () => req("GET", "/api/stats"),
+    dashboard: (n = 8) => req("GET", `/api/dashboard?limit=${n}`),
     activity: (n = 10) => req("GET", `/api/activity?limit=${n}`),
     performance: () => req("GET", "/api/performance"),
     files: () => req("GET", "/api/files"),

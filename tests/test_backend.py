@@ -57,6 +57,7 @@ class BackendTests(unittest.TestCase):
             ("GET", "/api/auth/me"),
             ("GET", "/api/files"),
             ("GET", "/api/stats"),
+            ("GET", "/api/dashboard"),
             ("GET", "/api/activity"),
             ("GET", "/api/performance"),
             ("POST", "/api/upload/init"),
@@ -149,6 +150,10 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(len(self.c.get("/api/files").get_json()["files"]), 1)
         st = self.c.get("/api/stats").get_json()
         self.assertEqual((st["total_files"], st["total_segments"], st["uploads_ok"]), (1, 4, 1))
+        dash = self.c.get("/api/dashboard").get_json()
+        self.assertEqual(dash["stats"]["total_files"], 1)
+        self.assertEqual(len(dash["files"]), 1)
+        self.assertGreaterEqual(len(dash["activity"]), 1)
         d = self.c.get(f"/api/files/{m['file_id']}").get_json()
         got = self.c.get(d["downloads"][0]["url"].split("http://localhost", 1)[-1])
         self.assertEqual(got.status_code, 200)

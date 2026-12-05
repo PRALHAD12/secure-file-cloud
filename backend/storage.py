@@ -6,6 +6,7 @@ LocalStorage -> folder on disk with HMAC-signed URLs. For offline development an
 """
 import hashlib
 import hmac
+import threading
 import time
 from pathlib import Path
 from urllib.parse import quote
@@ -19,6 +20,7 @@ class StorageError(Exception):
 
 class S3Storage:
     mode = "s3"
+    CHECK_CACHE_TTL = 20.0
 
     def __init__(self, bucket, region, expiry):
         if not bucket:
@@ -26,6 +28,8 @@ class S3Storage:
         import boto3
         from botocore.config import Config
         self.bucket, self.region, self.expiry = bucket, region, expiry
+        self._check_lock = threading.Lock()
+        self._check_cache = None
         # Signature V4 + regional endpoint => presigned URLs work in every region.
         self.client = boto3.client("s3", region_name=region, config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"}))
 
@@ -64,10 +68,18 @@ class S3Storage:
         return len(keys)
 
     def check(self):
+        with self._check_lock:
+            if self._check_cache and (time.monotonic() - self._check_cache[0]) < self.CHECK_CACHE_TTL:
+                return True, self._check_cache[1]
         try:
             self.client.head_bucket(Bucket=self.bucket)
-            return True, f"Connected to S3 bucket '{self.bucket}' ({self.region})"
+            detail = f"Connected to S3 bucket '{self.bucket}' ({self.region})"
+            with self._check_lock:
+                self._check_cache = (time.monotonic(), detail)
+            return True, detail
         except Exception as e:  # noqa: BLE001 - show a readable reason on the dashboard
+            with self._check_lock:
+                self._check_cache = None
             return False, f"Cannot reach bucket '{self.bucket}': {e.__class__.__name__}"
 
 
