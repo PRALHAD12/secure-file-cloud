@@ -20,6 +20,8 @@ def create_app(settings=None):
     app.config["SFS"] = cfg
     app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
     app.config["MAX_CONTENT_LENGTH"] = cfg.max_segment_size + MB
+    if cfg.auth_secret in ("dev-only-auth-secret", "dev-only-secret", "secure-file-cloud-local-dev-secret-key-12345"):
+        log.warning("Using default AUTH_SECRET; set a strong random AUTH_SECRET in production.")
     database = Database(cfg.database_url, cfg.data_dir / "activity.db", database_url_unpooled=cfg.database_url_unpooled)
     database.init()
     app.extensions["db"] = database
@@ -66,6 +68,19 @@ def create_app(settings=None):
             resp.headers["Vary"] = "Origin"
         resp.headers["X-Content-Type-Options"] = "nosniff"
         resp.headers["Referrer-Policy"] = "no-referrer"
+        resp.headers["X-Frame-Options"] = "DENY"
+        resp.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        resp.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            "script-src 'self' 'unsafe-inline'; "
+            "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+            "font-src 'self' https://cdn.jsdelivr.net; "
+            "img-src 'self' data: blob:; "
+            "connect-src 'self' https: http://127.0.0.1:* http://localhost:*; "
+            "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
+        )
+        if cfg.cookie_secure or request.is_secure:
+            resp.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         if request.path.startswith("/api/"):
             resp.headers["Cache-Control"] = "no-store"
         elif request.method == "GET":

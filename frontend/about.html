@@ -15,7 +15,7 @@
 <li>S3 bucket private; short-lived presigned URLs; AWS credentials only in the backend.</li><li>Wrong key, modified, truncated, swapped or missing segments are detected; no restored file is produced.</li>
 <li>Server checks every stored segment size before it accepts an upload.</li></ul></div></div>
 <div class="col-lg-6"><div class="panel h-100"><h2>Limitations (honest list)</h2><ul class="small mb-0">
-<li>File names, sizes and upload times are visible in the manifest and S3 keys (contents are not).</li><li>No user login: anyone who can reach the backend can list and delete files. Add authentication before real use.</li>
+<li>File names, sizes and upload times are stored as metadata in the manifest and database (file contents are always encrypted).</li><li>User accounts, signed HttpOnly sessions, and per-user storage quotas isolate every user's files.</li>
 <li>Lost key = lost data. There is no recovery.</li><li>The restored file is assembled in browser memory, so very large files need enough RAM (limit set by MAX_FILE_MB).</li>
 <li>Browser protection depends on the page code you deploy being trustworthy (served over HTTPS from your CloudFront).</li></ul></div></div></div>
 
@@ -29,8 +29,7 @@ aws s3 sync frontend s3://YOUR_SITE_BUCKET --delete
 aws cloudfront create-invalidation --distribution-id YOUR_DISTRIBUTION_ID --paths "/*"</pre>
 <p class="small text-secondary mb-0">Encrypted file segments are downloaded with presigned S3 URLs (not through the CDN cache), which keeps access short-lived and private. See the README for full AWS setup.</p></div>
 
-<div class="panel"><h2>Project</h2><p class="small mb-2"><b>Title:</b> Secure File Segmentation, Encrypted Cloud Download and Static Site Hosting with CDN Integration</p>
-<p class="small mb-2"><b>Team:</b> Vaishnavi Bhujbal, Sarika Sherkar, Pradnya Mande, Shifa Chouhan, Manthan Kuntala</p>
-<p class="small mb-0"><b>Department:</b> Artificial Intelligence and Data Science · Third Year Engineering · 2026-2027</p></div>
+<div class="panel"><h2>About Secure File Cloud</h2><p class="small mb-2">Zero-knowledge client-side file segmentation and AES-256-GCM encryption backed by private Amazon S3 storage and Amazon CloudFront delivery.</p>
+<p class="small text-secondary mb-0">Encryption keys are generated and used solely in your browser and are never transmitted to or stored by the server.</p></div>
 </div></main>
 <script type="module">import { renderShell } from "./js/ui.js"; renderShell("about", "About & Hosting");</script></body></html>

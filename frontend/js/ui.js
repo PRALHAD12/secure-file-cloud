@@ -111,9 +111,17 @@ export async function refreshCloudPill(opts) {
   const p = $("#cloud-pill"); if (!p) return null;
   try {
     const h = await getHealth(opts);
-    p.className = "ms-auto pill " + (!h.cloud_ok ? "bad" : h.storage_mode === "s3" ? "ok" : "warn");
-    p.innerHTML = `<span class="dot"></span>${!h.cloud_ok ? "Cloud unreachable" : h.storage_mode === "s3" ? "AWS S3 connected" : "Local dev storage"}`;
-    p.title = h.detail; return h;
+    const label = !h.cloud_ok
+      ? "Cloud unreachable"
+      : h.storage_mode === "s3"
+        ? "AWS S3 connected"
+        : h.storage_mode === "local"
+          ? "Local dev storage"
+          : "Cloud connected";
+    p.className = "ms-auto pill " + (!h.cloud_ok ? "bad" : h.storage_mode === "local" ? "warn" : "ok");
+    p.innerHTML = `<span class="dot"></span>${label}`;
+    p.removeAttribute("title");
+    return h;
   } catch { p.className = "ms-auto pill bad"; p.innerHTML = '<span class="dot"></span>Backend offline'; return null; }
 }
 

@@ -211,6 +211,34 @@ class BackendTests(unittest.TestCase):
         text = json.dumps(r.get_json()).lower() + json.dumps(self.c.get(f"/api/files/{j['file_id']}").get_json()).lower()
         self.assertNotIn('"key"', text)
 
+    def test_health_redacts_infra_for_non_admins_and_sets_security_headers(self):
+        anon = self.app.test_client()
+        r_anon = anon.get("/api/health")
+        self.assertEqual(r_anon.status_code, 200)
+        self.assertEqual(set(r_anon.get_json().keys()), {"status", "cloud_ok"})
+        self.assertEqual(r_anon.headers.get("X-Frame-Options"), "DENY")
+        self.assertIn("default-src 'self'", r_anon.headers.get("Content-Security-Policy", ""))
+
+        r_user = self.c.get("/api/health").get_json()
+        self.assertIn("max_file_size", r_user)
+        for secret_key in ("bucket", "region", "db_mode", "storage_mode", "detail", "cloudfront_domain"):
+            self.assertNotIn(secret_key, r_user)
+        self.assertEqual(self.c.get("/api/admin/health").status_code, 403)
+
+        self.app.extensions["db"].update_user(self.user["id"], role="admin")
+        r_admin = self.c.get("/api/admin/health")
+        self.assertEqual(r_admin.status_code, 200)
+        self.assertIn("storage_mode", r_admin.get_json())
+
+    def test_login_rate_limiting(self):
+        c2 = self.app.test_client()
+        for _ in range(10):
+            r = c2.post("/api/auth/login", json={"email": "alice@example.com", "password": "wrong"})
+            self.assertEqual(r.status_code, 401)
+        blocked = c2.post("/api/auth/login", json={"email": "alice@example.com", "password": "wrong"})
+        self.assertEqual(blocked.status_code, 429)
+        self.assertTrue(blocked.headers.get("Retry-After"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,7 +11,7 @@ from pathlib import PurePosixPath
 from flask import Blueprint, current_app, g, jsonify, request
 
 from . import activity
-from .auth import login_required
+from .auth import admin_required, get_current_user, login_required
 from .storage import OCTET
 
 bp = Blueprint("api", __name__)
@@ -87,15 +87,42 @@ def summary(f):
                               "segment_count", "total_encrypted_size", "created_at")}
 
 
-@bp.get("/api/health")
-def health():
+def _health_payload(include_limits=False, include_infra=False):
     c = cfg()
     ok, detail = store().check()
-    return jsonify(status="ok", cloud_ok=ok, detail=detail, storage_mode=store().mode,
-                   db_mode="postgres" if db().is_pg else "sqlite",
-                   bucket=c.data_bucket if store().mode == "s3" else None, region=c.aws_region,
-                   cloudfront_domain=c.cloudfront_domain or None, segment_size=c.segment_size,
-                   max_file_size=c.max_file_size, presign_expiry=c.presign_expiry)
+    payload = {"status": "ok", "cloud_ok": ok}
+    if include_limits:
+        payload.update(
+            segment_size=c.segment_size,
+            max_file_size=c.max_file_size,
+            presign_expiry=c.presign_expiry,
+        )
+    if include_infra:
+        payload.update(
+            detail=detail,
+            storage_mode=store().mode,
+            db_mode="postgres" if db().is_pg else "sqlite",
+            bucket=c.data_bucket if store().mode == "s3" else None,
+            region=c.aws_region,
+            cloudfront_domain=c.cloudfront_domain or None,
+        )
+    return payload
+
+
+@bp.get("/api/health")
+def health():
+    user = get_current_user()
+    if not user:
+        return jsonify(**_health_payload(include_limits=False, include_infra=False))
+    is_admin = user.get("role") == "admin"
+    return jsonify(**_health_payload(include_limits=True, include_infra=is_admin))
+
+
+@bp.get("/api/admin/health")
+@login_required
+@admin_required
+def admin_health():
+    return jsonify(**_health_payload(include_limits=True, include_infra=True))
 
 
 @bp.post("/api/upload/init")

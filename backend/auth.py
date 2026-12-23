@@ -2,6 +2,9 @@
 import hashlib
 import re
 import secrets
+import threading
+import time
+from collections import defaultdict, deque
 from functools import wraps
 
 from flask import Blueprint, current_app, g, jsonify, request
@@ -11,6 +14,25 @@ from werkzeug.security import check_password_hash, generate_password_hash
 auth_bp = Blueprint("auth", __name__)
 COOKIE_NAME = "sfc_session"
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _client_ip():
+    fwd = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+    return fwd or request.remote_addr or "unknown"
+
+
+def _rate_limited(bucket_key, limit, window_sec):
+    """Sliding-window rate limiter stored per Flask app instance."""
+    store = current_app.extensions.setdefault("rate_limit", {"lock": threading.Lock(), "buckets": defaultdict(deque)})
+    now = time.monotonic()
+    with store["lock"]:
+        q = store["buckets"][bucket_key]
+        while q and (now - q[0]) >= window_sec:
+            q.popleft()
+        if len(q) >= limit:
+            return max(1, int(window_sec - (now - q[0])))
+        q.append(now)
+        return 0
 
 
 def _cfg():
@@ -125,6 +147,12 @@ def admin_required(fn):
 
 @auth_bp.post("/api/auth/register")
 def register():
+    retry = _rate_limited(f"register:{_client_ip()}", limit=10, window_sec=600)
+    if retry:
+        resp = jsonify(error="Too many registration attempts. Please try again later.")
+        resp.status_code = 429
+        resp.headers["Retry-After"] = str(retry)
+        return resp
     d = request.get_json(silent=True) or {}
     name = str(d.get("name") or "").strip()
     email = str(d.get("email") or "").strip().lower()
@@ -152,6 +180,13 @@ def login():
     d = request.get_json(silent=True) or {}
     email = str(d.get("email") or "").strip().lower()
     password = str(d.get("password") or "")
+    ip = _client_ip()
+    retry = _rate_limited(f"login:{ip}:{email[:120]}", limit=10, window_sec=300) or _rate_limited(f"login_ip:{ip}", limit=30, window_sec=300)
+    if retry:
+        resp = jsonify(error="Too many login attempts. Please wait a few minutes and try again.")
+        resp.status_code = 429
+        resp.headers["Retry-After"] = str(retry)
+        return resp
     if not email or not password:
         return jsonify(error="Email and password are required"), 400
 
