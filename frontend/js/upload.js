@@ -7,7 +7,7 @@ const healthPromise = getHealth().then((h) => {
   limits = h;
   $("#limit").textContent = `Multiple files allowed · max ${fmtBytes(h.max_file_size)} per file`;
   return h;
-}).catch(() => toast("Backend is offline. Start it with: python -m backend.app", "bad", 9000));
+}).catch(() => toast("Backend is offline. Start it with: npm start", "bad", 9000));
 
 const user = await shellPromise;
 if (user) {

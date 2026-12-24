@@ -165,12 +165,12 @@ await test("After all tampering tests, the untouched file still restores perfect
   assert(sha(new Uint8Array(await r.blob.arrayBuffer())) === sha(big.buf), "mismatch");
 });
 
-await test("Python reference decryptor (report's algorithm) restores browser-encrypted segments", async () => {
-  const tmp = join(root, "tests", ".tmp_py"); rmSync(tmp, { recursive: true, force: true }); mkdirSync(tmp, { recursive: true });
+await test("Node/TS reference decryptor restores browser-encrypted segments", async () => {
+  const tmp = join(root, "tests", ".tmp_verify"); rmSync(tmp, { recursive: true, force: true }); mkdirSync(tmp, { recursive: true });
   for (const f of segFiles(up.big.manifest.file_id)) writeFileSync(join(tmp, f), readFileSync(join(bigDir, f)));
   writeFileSync(join(tmp, "key.json"), JSON.stringify(up.big.keyFile));
-  const out = execFileSync("python3", [join(root, "scripts", "verify_segments.py"), tmp, join(tmp, "key.json"), join(tmp, "restored.bin")]).toString().trim();
-  assert(sha(readFileSync(join(tmp, "restored.bin"))) === sha(big.buf), "python output differs");
+  const out = execFileSync("npx", ["tsx", join(root, "scripts", "verify_segments.ts"), tmp, join(tmp, "key.json"), join(tmp, "restored.bin")]).toString().trim();
+  assert(sha(readFileSync(join(tmp, "restored.bin"))) === sha(big.buf), "reference decryptor output differs");
   rmSync(tmp, { recursive: true, force: true }); return out;
 });
 
