@@ -27,7 +27,7 @@ export async function renderShell(active, title) {
   if (isProtected && pageEl) pageEl.style.opacity = "0.45";
 
   $("#sidebar").className = "sidebar";
-  $("#sidebar").innerHTML = `<a class="brand" href="index.html"><span>Secure File Cloud<small>Segment · Encrypt · Deliver</small></span></a>
+  $("#sidebar").innerHTML = `<a class="brand" href="index.html"><span>Cipher Chunk<small>Segment · Encrypt · Deliver</small></span></a>
     ${NAV.map(([id, label, ic]) => `<a class="side-link ${id === active ? "active" : ""}" href="${id}.html"><i class="bi ${ic}"></i>${label}</a>`).join("")}
     <a class="side-link" href="index.html"><i class="bi bi-house"></i>Home</a>
     <div id="side-user" class="mt-auto"></div>

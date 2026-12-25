@@ -9,7 +9,7 @@ const api = createApi("http://127.0.0.1:5000");
 // Create sample 6 MB content so it splits into 2 segments (5 MB + 1 MB)
 const size = 6 * 1024 * 1024;
 const buffer = Buffer.alloc(size);
-buffer.write("--- SECURE FILE CLOUD DEMO DOCUMENT ---\n\n", "utf-8");
+buffer.write("--- Cipher Chunk DEMO DOCUMENT ---\n\n", "utf-8");
 for (let i = 40; i < size; i += 64) {
   buffer.write("Confidential project data line " + (i / 64) + "\n", i, "utf-8");
 }

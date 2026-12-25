@@ -19,7 +19,7 @@ async function main() {
   const mode = created.storage.mode;
   await created.db.warmPool(2);
 
-  console.log(`\n  Secure File Cloud (TS/Hono)  |  storage: ${mode.toUpperCase()}  |  http://${host}:${port}\n`);
+  console.log(`\n  Cipher Chunk (TS/Hono)  |  storage: ${mode.toUpperCase()}  |  http://${host}:${port}\n`);
   if (mode === "local") {
     console.log("  NOTE: local mode is for development only. Files are NOT going to AWS.\n");
   }

@@ -27,7 +27,7 @@ export function parseKeyInput(text) {
   let meta = null, raw = text;
   if (text.startsWith("{")) {
     try { meta = JSON.parse(text); } catch { throw new KeyFormatError("The key file is not valid JSON."); }
-    if (meta.type !== "secure-file-cloud-key" || typeof meta.key !== "string") throw new KeyFormatError("This is not a Secure File Cloud key file.");
+    if (meta.type !== "secure-file-cloud-key" || typeof meta.key !== "string") throw new KeyFormatError("This is not a Cipher Chunk key file.");
     raw = meta.key;
   }
   raw = raw.replace(/\s+/g, "");

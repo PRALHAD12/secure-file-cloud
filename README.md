@@ -1,4 +1,4 @@
-# Secure File Cloud
+# Cipher Chunk
 **Secure File Segmentation, Encrypted Cloud Download and Static Site Hosting with CDN Integration**
 Cloud Computing Mini Project · Third Year Engineering · Department of Artificial Intelligence and Data Science
 
